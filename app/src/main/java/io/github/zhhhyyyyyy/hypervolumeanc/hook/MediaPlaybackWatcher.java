@@ -8,7 +8,6 @@ import android.media.AudioPlaybackConfiguration;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
-import android.util.Log;
 
 import java.lang.reflect.Method;
 import java.util.List;
@@ -26,7 +25,7 @@ import java.util.List;
  * 没有满足条件时不占用音量条空间。
  */
 final class MediaPlaybackWatcher {
-    private static final String TAG = "HyperVolumeANC";
+    private static volatile boolean activeMedia;
     private static final String WALLPAPER_PACKAGE = "com.miui.miwallpaper";
     private static final int PLAYER_STATE_STARTED = 2;
     private static final int USAGE_MEDIA = 1;
@@ -38,29 +37,32 @@ final class MediaPlaybackWatcher {
     }
 
     static boolean hasActiveMediaPlayback(Context context) {
+        return listening ? activeMedia : queryActiveMedia(context);
+    }
+
+    private static boolean queryActiveMedia(Context context) {
         try {
             AudioManager audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
             if (audioManager == null) {
                 return false;
             }
-            List<AudioPlaybackConfiguration> configurations =
-                    audioManager.getActivePlaybackConfigurations();
-            if (configurations == null || configurations.isEmpty()) {
-                HookLog.i("no active playback configurations reported");
-                return false;
-            }
-            PackageManager packageManager = context.getPackageManager();
+            return containsMedia(audioManager.getActivePlaybackConfigurations(), context.getPackageManager());
+        } catch (Throwable error) {
+            HookLog.w("failed to inspect active playback configurations", error);
+            return false;
+        }
+    }
+
+    private static boolean containsMedia(List<AudioPlaybackConfiguration> configurations,
+            PackageManager packageManager) {
+        if (configurations != null) {
             for (AudioPlaybackConfiguration configuration : configurations) {
                 if (isActiveMedia(configuration, packageManager)) {
                     return true;
                 }
             }
-            HookLog.i(configurations.size() + " playback configurations checked, none is media");
-            return false;
-        } catch (Throwable error) {
-            HookLog.w("failed to inspect active playback configurations", error);
-            return false;
         }
+        return false;
     }
 
     private static boolean isActiveMedia(
@@ -74,8 +76,7 @@ final class MediaPlaybackWatcher {
             int stream = attributes == null ? -1 : attributes.getVolumeControlStream();
             boolean media = attributes != null
                     && (usage == USAGE_MEDIA || stream == STREAM_MUSIC);
-            HookLog.i("playback uid=" + uid + " pkg=" + packageName + " state=" + playerState
-                    + " usage=" + usage + " stream=" + stream + " media=" + media);
+
             if (uid < 10000) {
                 return false;
             }
@@ -128,7 +129,6 @@ final class MediaPlaybackWatcher {
         if (listening) {
             return;
         }
-        listening = true;
         try {
             AudioManager audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
             if (audioManager == null) {
@@ -141,10 +141,16 @@ final class MediaPlaybackWatcher {
                         @Override
                         public void onPlaybackConfigChanged(
                                 List<AudioPlaybackConfiguration> configurations) {
-                            handler.post(onChange);
+                            boolean playing = containsMedia(configurations, context.getPackageManager());
+                            if (playing != activeMedia) {
+                                activeMedia = playing;
+                                onChange.run();
+                            }
                         }
                     },
                     handler);
+            activeMedia = queryActiveMedia(context);
+            listening = true;
             HookLog.i("watching audio playback changes for the media volume entry");
         } catch (Throwable error) {
             listening = false;

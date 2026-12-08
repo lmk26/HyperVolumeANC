@@ -7,6 +7,7 @@ local.properties
 signing.properties
 *.apk
 *.jadx
+.tmp
 
 # 本机工具链
 .toolchains/

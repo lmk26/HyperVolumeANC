@@ -1,6 +1,7 @@
 package io.github.zhhhyyyyyy.hypervolumeanc.hook;
 
 import android.app.Application;
+import android.app.Instrumentation;
 import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -11,8 +12,7 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Handler;
-import android.os.Looper;
+import android.content.pm.PackageManager;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
@@ -61,9 +62,9 @@ final class MiSoundAppVolumeHook {
     private static final String TAG = "HyperVolumeANC";
     private static final String MISOUND = "com.miui.misound";
 
-    private static final int STATUS_IDLE = 0;
-    private static final int STATUS_EXPANDED = 5000;
-    private static final int STATUS_CLOSING = 301;
+    static final int STATUS_IDLE = 0;
+    static final int STATUS_EXPANDED = 5000;
+
     private static final int CARD_TAG = 0x7f0a9999;
 
     private static final String TAG_CARD_INITIALIZED = "hypervolumeanc:card-initialized";
@@ -73,20 +74,31 @@ final class MiSoundAppVolumeHook {
     private static WeakReference<Object> cachedController = new WeakReference<>(null);
     private static volatile boolean receiverRegistered;
     private static volatile ClassLoader appClassLoader;
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static volatile MiSoundPanelAdapter panelAdapter;
 
     private MiSoundAppVolumeHook() {
     }
 
     static void install(XposedModule module, ClassLoader classLoader) {
-        appClassLoader = classLoader;
-        hookApplication(module);
-        hookWindowManager(module);
-        hookVolumeService(module, classLoader);
-        hookController(module, classLoader);
         Context context = currentApplication();
         if (context != null) {
-            ensureReceiver(context);
+            installForHost(module, classLoader, context);
+            return;
+        }
+        try {
+            Method onCreate = Instrumentation.class.getDeclaredMethod("callApplicationOnCreate", Application.class);
+            module.hook(onCreate)
+                    .setId("hypervolumeanc.v1:misound:application-create")
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        Application app = (Application) chain.getArg(0);
+                        if (MISOUND.equals(app.getPackageName())) {
+                            installForHost(module, classLoader, app);
+                        }
+                        return chain.proceed();
+                    });
+        } catch (Throwable error) {
+            HookLog.w("misound application hook unavailable", error);
         }
     }
 
@@ -105,22 +117,30 @@ final class MiSoundAppVolumeHook {
 
     // ------------------------------------------------------------ 生命周期
 
-    private static void hookApplication(XposedModule module) {
-        try {
-            Method onCreate = Application.class.getDeclaredMethod("onCreate");
-            module.hook(onCreate)
-                    .setId("hypervolumeanc.v1:misound:application-create")
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
-                        Object result = chain.proceed();
-                        if (chain.getThisObject() instanceof Context context) {
-                            ensureReceiver(context);
-                        }
-                        return result;
-                    });
-        } catch (Throwable error) {
-            HookLog.w("misound application hook unavailable", error);
+    private static synchronized void installForHost(XposedModule module, ClassLoader loader, Context context) {
+        if (panelAdapter != null) {
+            return;
         }
+        Class<?> type = findControllerClass(loader);
+        long version;
+        try {
+            version = context.getPackageManager().getPackageInfo(MISOUND, 0).getLongVersionCode();
+        } catch (PackageManager.NameNotFoundException error) {
+            HookLog.w("cannot read MiSound version", error);
+            return;
+        }
+        MiSoundPanelAdapter adapter = type == null ? null : MiSoundPanelAdapter.select(version, type);
+        if (adapter == null) {
+            HookDiagnostics.missing("misound_controller", "分应用音量面板", "未适配的宿主版本或签名：" + version);
+            return;
+        }
+        appClassLoader = loader;
+        panelAdapter = adapter;
+        HookLog.i("MiSound versionCode=" + version + " adapter=" + adapter.getClass().getSimpleName());
+        hookWindowManager(module);
+        hookVolumeService(module, loader);
+        hookController(module, type, loader, adapter);
+        ensureReceiver(context);
     }
 
     private static void hookVolumeService(XposedModule module, ClassLoader classLoader) {
@@ -396,9 +416,13 @@ final class MiSoundAppVolumeHook {
     }
 
     private static boolean tryExpandViaController(Context context) {
+        MiSoundPanelAdapter adapter = panelAdapter;
+        if (adapter == null) {
+            return false;
+        }
         Object controller = cachedController.get();
         if (controller == null) {
-            controller = findControllerInstance(context);
+            controller = findControllerInstance(context, adapter);
             if (controller != null) {
                 cachedController = new WeakReference<>(controller);
             }
@@ -406,61 +430,11 @@ final class MiSoundAppVolumeHook {
         if (controller == null) {
             return false;
         }
-        Method show = findMethod(controller.getClass(), "y", 0);
-        if (show == null) {
-            // 混淆映射不一致时不做任何猜测性读写，直接走悬浮球点击回退。
-            return false;
-        }
-        try {
-            if (getStatus(controller) == STATUS_EXPANDED) {
-                return true;
-            }
-            setStatus(controller, STATUS_IDLE);
-            Method refresh = findMethod(controller.getClass(), "u", 0);
-            if (refresh != null) {
-                refresh.invoke(controller);
-            }
-            if (isEmpty(getApcList(controller))) {
-                List<Object> columns = getColumnsList(controller);
-                if (columns != null) {
-                    columns.clear();
-                }
-            }
-            List<Object> columns = getColumnsList(controller);
-            boolean addedFallback = false;
-            if (isEmpty(columns)) {
-                Method addMedia = findMethod(controller.getClass(), "f", 0);
-                if (addMedia != null) {
-                    addMedia.invoke(controller);
-                    addedFallback = true;
-                }
-            }
-            View viewPager = getViewPager2(controller);
-            if (viewPager != null) {
-                Object adapter = callMethod(viewPager, "getAdapter");
-                if (adapter == null || addedFallback) {
-                    Method initAdapter = findMethod(controller.getClass(), "m", 0);
-                    if (initAdapter != null) {
-                        initAdapter.invoke(controller);
-                    }
-                }
-                viewPager.setVisibility(View.VISIBLE);
-            }
-            ViewGroup pageView = getMediaVolumePageView(controller);
-            if (pageView != null) {
-                setupCardLayout(pageView, controller);
-            }
-            setStatus(controller, STATUS_IDLE);
-            show.invoke(controller);
-            HookLog.i("expanded app volume panel status=" + getStatus(controller));
-            return true;
-        } catch (Throwable error) {
-            HookLog.w("failed to expand the app volume panel directly", error);
-            return false;
-        }
+        return adapter.expand(controller);
     }
 
-    private static boolean isEmpty(List<?> list) {
+
+    static boolean isEmpty(List<?> list) {
         return list == null || list.isEmpty();
     }
 
@@ -497,15 +471,8 @@ final class MiSoundAppVolumeHook {
 
     // ------------------------------------------------------------ 面板
 
-    private static void hookController(XposedModule module, ClassLoader classLoader) {
-        Class<?> controllerClass = findControllerClass(classLoader);
-        if (controllerClass == null) {
-            HookLog.w("MiSound app volume controller was not found");
-            HookDiagnostics.missing("misound_controller", "分应用音量面板",
-                    "当前小米声音版本没有找到分应用音量控制器");
-            return;
-        }
-        HookLog.i("hooking MiSound app volume controller " + controllerClass.getName());
+    private static void hookController(XposedModule module, Class<?> controllerClass,
+            ClassLoader classLoader, MiSoundPanelAdapter adapter) {
         HookDiagnostics.waiting("misound_controller", "分应用音量面板", "已找到控制器，正在挂载");
 
         try {
@@ -524,18 +491,15 @@ final class MiSoundAppVolumeHook {
             HookLog.w("failed to hook the controller constructor", error);
         }
 
-        hookControllerMethod(module, controllerClass, "n", 0, true);
-        hookControllerMethod(module, controllerClass, "y", 0, false);
-        hookControllerMethod(module, controllerClass, "u", 0, false);
-        hookControllerDismiss(module, controllerClass);
+        adapter.installHooks(module, controllerClass);
         hookAdapter(module, controllerClass, classLoader);
         hookPageCallback(module, controllerClass, classLoader);
         hookColumns(module, controllerClass, classLoader);
     }
 
-    private static void hookControllerMethod(
-            XposedModule module, Class<?> controllerClass, String name, int params, boolean layout) {
-        Method method = findMethod(controllerClass, name, params);
+    static void hookAfterControllerMethod(
+            XposedModule module, Class<?> controllerClass, String name, Consumer<Object> after) {
+        Method method = findMethod(controllerClass, name, 0);
         if (method == null) {
             HookLog.w("controller method " + name + "() not found");
             return;
@@ -549,22 +513,7 @@ final class MiSoundAppVolumeHook {
                         Object controller = chain.getThisObject();
                         cachedController = new WeakReference<>(controller);
                         hideFloatingBallFromController(controller);
-                        if (layout) {
-                            ViewGroup pageView = getMediaVolumePageView(controller);
-                            if (pageView != null) {
-                                setupCardLayout(pageView, controller);
-                            }
-                        } else if ("y".equals(name)) {
-                            onPanelShown(controller);
-                        } else {
-                            // u()：没有活跃音源时原生不会清理旧列表，这里补齐。
-                            if (isEmpty(getApcList(controller))) {
-                                List<Object> columns = getColumnsList(controller);
-                                if (columns != null) {
-                                    columns.clear();
-                                }
-                            }
-                        }
+                        after.accept(controller);
                         return result;
                     });
         } catch (Throwable error) {
@@ -572,7 +521,14 @@ final class MiSoundAppVolumeHook {
         }
     }
 
-    private static void onPanelShown(Object controller) {
+    static void onPanelInflated(Object controller) {
+        ViewGroup page = getMediaVolumePageView(controller);
+        if (page != null) {
+            setupCardLayout(page, controller);
+        }
+    }
+
+    static void onPanelShown(Object controller) {
         View viewPager = getViewPager2(controller);
         if (viewPager != null) {
             viewPager.clearAnimation();
@@ -606,10 +562,10 @@ final class MiSoundAppVolumeHook {
         return set;
     }
 
-    private static void hookControllerDismiss(XposedModule module, Class<?> controllerClass) {
-        Method dismiss = findMethod(controllerClass, "g", 0);
+    static void hookDismiss(XposedModule module, Class<?> controllerClass, String name, MiSoundPanelAdapter adapter) {
+        Method dismiss = findMethod(controllerClass, name, 0);
         if (dismiss == null) {
-            HookLog.w("controller method g() not found");
+            HookLog.w("controller dismiss method not found");
             return;
         }
         try {
@@ -621,56 +577,25 @@ final class MiSoundAppVolumeHook {
                         if (getStatus(controller) != STATUS_EXPANDED) {
                             return chain.proceed();
                         }
-                        setStatus(controller, STATUS_CLOSING);
-                        View viewPager = getViewPager2(controller);
-                        if (viewPager != null) {
-                            viewPager.clearAnimation();
-                        }
-                        ViewGroup card = findCardContainer(getMediaVolumePageView(controller));
-                        if (card != null) {
-                            card.clearAnimation();
-                            card.startAnimation(slideAnimation(false));
-                        }
-                        Handler handler = getHandler(controller);
-                        if (handler == null) {
-                            handler = MAIN;
-                        }
-                        handler.postDelayed(() -> finishDismiss(controller), 200L);
-                        // 原生 g() 会播放缩放动画并重启定时器，这里直接接管。
-                        return null;
+                        return adapter.dismiss(chain, controller);
                     });
         } catch (Throwable error) {
             HookLog.w("failed to hook the controller dismiss method", error);
         }
     }
 
-    private static void finishDismiss(Object controller) {
-        try {
-            Method cleanup = findMethod(controller.getClass(), "p", 0);
-            if (cleanup != null) {
-                cleanup.invoke(controller);
-            }
-        } catch (Throwable error) {
-            HookLog.w("controller cleanup during dismiss failed", error);
+    static void animateDismiss(Object controller) {
+        View viewPager = getViewPager2(controller);
+        if (viewPager != null) {
+            viewPager.clearAnimation();
         }
-        try {
-            ViewGroup pageView = getMediaVolumePageView(controller);
-            if (pageView != null && pageView.isAttachedToWindow()) {
-                WindowManager manager = getWindowManager(controller);
-                if (manager == null
-                        && pageView.getContext() != null) {
-                    manager = (WindowManager) pageView.getContext()
-                            .getSystemService(Context.WINDOW_SERVICE);
-                }
-                if (manager != null) {
-                    manager.removeViewImmediate(pageView);
-                }
-            }
-        } catch (Throwable error) {
-            HookLog.w("removing the app volume page view failed", error);
+        ViewGroup card = findCardContainer(getMediaVolumePageView(controller));
+        if (card != null) {
+            card.clearAnimation();
+            card.startAnimation(slideAnimation(false));
         }
-        setStatus(controller, STATUS_IDLE);
     }
+
 
     private static void hookAdapter(
             XposedModule module, Class<?> controllerClass, ClassLoader classLoader) {
@@ -940,7 +865,7 @@ final class MiSoundAppVolumeHook {
 
     // ------------------------------------------------------------ 视觉
 
-    private static void setupCardLayout(ViewGroup pageView, Object controller) {
+    static void setupCardLayout(ViewGroup pageView, Object controller) {
         try {
             if (pageView instanceof LinearLayout linear) {
                 linear.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -1363,7 +1288,7 @@ final class MiSoundAppVolumeHook {
         }
     }
 
-    private static Object findControllerInstance(Context context) {
+    private static Object findControllerInstance(Context context, MiSoundPanelAdapter adapter) {
         if (context == null) {
             return null;
         }
@@ -1382,15 +1307,13 @@ final class MiSoundAppVolumeHook {
         } catch (Throwable ignored) {
         }
         try {
-            Method getInstance = controllerClass.getDeclaredMethod("j", Context.class);
-            getInstance.setAccessible(true);
-            return getInstance.invoke(null, context);
+            return adapter.createController(controllerClass, context);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    private static Method findMethod(Class<?> type, String name, int parameterCount) {
+    static Method findMethod(Class<?> type, String name, int parameterCount) {
         for (Method method : type.getDeclaredMethods()) {
             if (method.getName().equals(name)
                     && method.getParameterCount() == parameterCount) {
@@ -1408,7 +1331,7 @@ final class MiSoundAppVolumeHook {
         return null;
     }
 
-    private static Object callMethod(Object target, String name) {
+    static Object callMethod(Object target, String name) {
         if (target == null) {
             return null;
         }
@@ -1429,7 +1352,7 @@ final class MiSoundAppVolumeHook {
         return null;
     }
 
-    private static Object readField(Object target, String... names) {
+    static Object readField(Object target, String... names) {
         if (target == null) {
             return null;
         }
@@ -1444,7 +1367,7 @@ final class MiSoundAppVolumeHook {
         return null;
     }
 
-    private static ViewGroup getMediaVolumePageView(Object controller) {
+    static ViewGroup getMediaVolumePageView(Object controller) {
         Object value = readFieldByTypeSuffix(controller, "MediaVolumePageView");
         if (value instanceof ViewGroup group) {
             return group;
@@ -1453,7 +1376,7 @@ final class MiSoundAppVolumeHook {
         return legacy instanceof ViewGroup group ? group : null;
     }
 
-    private static View getViewPager2(Object controller) {
+    static View getViewPager2(Object controller) {
         Object value = readFieldByTypeSuffix(controller, "ViewPager2");
         if (value instanceof View view) {
             return view;
@@ -1502,55 +1425,9 @@ final class MiSoundAppVolumeHook {
         return null;
     }
 
-    private static WindowManager getWindowManager(Object controller) {
-        if (controller == null) {
-            return null;
-        }
-        for (Field field : controller.getClass().getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers())
-                    || !WindowManager.class.isAssignableFrom(field.getType())) {
-                continue;
-            }
-            try {
-                field.setAccessible(true);
-                Object value = field.get(controller);
-                if (value instanceof WindowManager manager) {
-                    return manager;
-                }
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-        return null;
-    }
 
-    private static Handler getHandler(Object controller) {
-        if (controller == null) {
-            return null;
-        }
-        Object named = readField(controller, "x");
-        if (named instanceof Handler handler) {
-            return handler;
-        }
-        for (Field field : controller.getClass().getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers())
-                    || !Handler.class.isAssignableFrom(field.getType())) {
-                continue;
-            }
-            try {
-                field.setAccessible(true);
-                Object value = field.get(controller);
-                if (value instanceof Handler handler) {
-                    return handler;
-                }
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-        return null;
-    }
 
-    private static int getStatus(Object controller) {
+    static int getStatus(Object controller) {
         if (controller == null) {
             return STATUS_IDLE;
         }
@@ -1568,7 +1445,7 @@ final class MiSoundAppVolumeHook {
         return STATUS_IDLE;
     }
 
-    private static void setStatus(Object controller, int value) {
+    static void setStatus(Object controller, int value) {
         if (controller == null) {
             return;
         }
@@ -1587,7 +1464,7 @@ final class MiSoundAppVolumeHook {
     }
 
     @SuppressWarnings("unchecked")
-    private static List<Object> getColumnsList(Object controller) {
+    static List<Object> getColumnsList(Object controller) {
         Object value = readNamedList(controller, "u");
         if (value instanceof List<?> list) {
             return (List<Object>) list;
@@ -1595,7 +1472,7 @@ final class MiSoundAppVolumeHook {
         return nthList(controller, 2);
     }
 
-    private static List<Object> getApcList(Object controller) {
+    static List<Object> getApcList(Object controller) {
         Object value = readNamedList(controller, "t");
         if (value instanceof List<?> list) {
             @SuppressWarnings("unchecked")
@@ -1669,8 +1546,13 @@ final class MiSoundAppVolumeHook {
         if (holder == null) {
             return null;
         }
-        Object value = readField(holder, "itemView");
-        return value instanceof View view ? view : null;
+        try {
+            // itemView 是 RecyclerView.ViewHolder 的 public 字段，由宿主的 ViewHolder 子类继承。
+            Object value = holder.getClass().getField("itemView").get(holder);
+            return value instanceof View view ? view : null;
+        } catch (ReflectiveOperationException ignored) {
+            return null;
+        }
     }
 
     private static View findSeekBar(Object column) {

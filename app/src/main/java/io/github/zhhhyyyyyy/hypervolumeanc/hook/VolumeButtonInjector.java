@@ -67,7 +67,9 @@ final class VolumeButtonInjector {
             divider.setId(View.generateViewId());
             divider.setLayoutParams(copyLayoutParams(nativeDivider.getLayoutParams()));
 
-            int insertAt = buttonLayout.indexOfChild(dndRow) + 1;
+            View entry = buttonLayout.findViewWithTag(MediaVolumeEntry.ENTRY_TAG);
+            View anchor = entry != null && entry.getParent() == buttonLayout ? entry : dndRow;
+            int insertAt = buttonLayout.indexOfChild(anchor) + 1;
             buttonLayout.addView(divider, insertAt);
             buttonLayout.addView(ancRow, insertAt + 1);
             setWrapContentHeight(stateLayout);
@@ -154,7 +156,7 @@ final class VolumeButtonInjector {
     }
 
     /**
-     * 把一个新增的按钮行追加到原生 show/hide 动画的行序列末尾，
+     * 按按钮在布局中的顺序加入原生 show/hide 动画序列，
      * 让它和静音 / 勿扰按钮一起缩放、位移。已经在序列里时直接返回 true。
      */
     static boolean appendRowToShowHideAnimator(Object animator, View volumeView, View newRow) {
@@ -172,8 +174,18 @@ final class VolumeButtonInjector {
             }
 
             View[] extendedRows = Arrays.copyOf(rows, rows.length + 1);
-            extendedRows[rows.length] = newRow;
-            rowsField.set(animator, extendedRows);
+            int insertAt = rows.length;
+            if (newRow.getParent() instanceof ViewGroup parent) {
+                int childIndex = parent.indexOfChild(newRow);
+                for (int i = 0; i < rows.length; i++) {
+                    if (parent.indexOfChild(rows[i]) > childIndex) {
+                        insertAt = i;
+                        break;
+                    }
+                }
+            }
+            System.arraycopy(rows, insertAt, extendedRows, insertAt + 1, rows.length - insertAt);
+            extendedRows[insertAt] = newRow;
 
             Field positionsField = animator.getClass().getDeclaredField("ringerBtnLayoutsX");
             positionsField.setAccessible(true);
@@ -186,25 +198,16 @@ final class VolumeButtonInjector {
                     extendedPositions[index] = 0.0f;
                 }
             }
-            extendedPositions[extendedPositions.length - 1] =
-                    newRow.getX() + volumeView.getX();
+            System.arraycopy(extendedPositions, insertAt, extendedPositions, insertAt + 1,
+                    rows.length - insertAt);
+            extendedPositions[insertAt] = newRow.getX() + volumeView.getX();
+            rowsField.set(animator, extendedRows);
             positionsField.set(animator, extendedPositions);
             return true;
         } catch (Throwable error) {
             HookLog.e("failed to join native show/hide animation", error);
             return false;
         }
-    }
-
-    /** 降噪行当前是否可见（可见时分应用音量入口排在它的下面）。 */
-    static boolean extraRowVisible() {
-        View row = injectedRow.get();
-        return row != null && row.getVisibility() == View.VISIBLE;
-    }
-
-    /** 降噪行本身，不存在或已经被移除时返回 null。 */
-    static View extraRow() {
-        return injectedRow.get();
     }
 
     static void syncExpandCollapsedFrame(Object animator) {

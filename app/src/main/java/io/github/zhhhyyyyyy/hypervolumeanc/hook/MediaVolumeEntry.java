@@ -39,7 +39,7 @@ final class MediaVolumeEntry {
     private static final String MISOUND_PACKAGE = "com.miui.misound";
 
     /** 自己注入的入口按钮 tag。 */
-    private static final String ENTRY_TAG = "hypervolumeanc:app-volume-entry";
+    static final String ENTRY_TAG = "hypervolumeanc:app-volume-entry";
     /** 上游 AppVolumeBarHook 注入按钮的 tag：它还在时不再叠加第二个入口。 */
     private static final String UPSTREAM_ENTRY_TAG = "tag_app_volume_entry_root";
 
@@ -166,13 +166,7 @@ final class MediaVolumeEntry {
             row.setVisibility(View.GONE);
             divider.setVisibility(View.GONE);
 
-            // 紧跟在勿扰按钮后面；降噪行已经注入时排在降噪行后面，保持「静音 / 勿扰 / 降噪 / 分应用音量」的顺序。
-            View anchor = dnd;
-            View anc = VolumeButtonInjector.extraRow();
-            if (anc != null && anc.getParent() == buttonLayout) {
-                anchor = anc;
-            }
-            int insertAt = buttonLayout.indexOfChild(anchor) + 1;
+            int insertAt = buttonLayout.indexOfChild(dnd) + 1;
             buttonLayout.addView(divider, insertAt);
             buttonLayout.addView(row, insertAt + 1);
             // 多了一行，按钮列所在的容器不能再被固定高度截断（降噪行同样这么处理）。
@@ -331,7 +325,7 @@ final class MediaVolumeEntry {
 
     /**
      * 触底 / 拖拽拉伸时官方按等差序列驱动静音与勿扰行：静音是第 0 项、勿扰是第 1 项，
-     * 降噪行是第 2 项，入口排在最后——降噪行可见时是第 3 项，否则是第 2 项。
+     * 分应用音量入口可见时占第 2 项，耳机模式行紧随其后。
      */
     static void onSlideRinger(float ringerY) {
         slideRingerY = ringerY;
@@ -345,12 +339,13 @@ final class MediaVolumeEntry {
 
     private static void applySlideTranslation() {
         ViewGroup entry = entryRow.get();
+        float step = slideDndY - slideRingerY;
+        float nextY = slideDndY + step;
         if (entry != null && entry.getVisibility() == View.VISIBLE) {
-            float step = slideDndY - slideRingerY;
-            int position = VolumeButtonInjector.extraRowVisible() ? 3 : 2;
-            entry.setTranslationY(slideRingerY + position * step);
+            entry.setTranslationY(nextY);
+            nextY += step;
         }
-        VolumeButtonInjector.setExtraRowTranslationY(2f * slideDndY - slideRingerY);
+        VolumeButtonInjector.setExtraRowTranslationY(nextY);
     }
 
     static void onSlideReset() {
