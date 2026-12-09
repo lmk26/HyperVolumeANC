@@ -61,6 +61,7 @@ import io.github.libxposed.api.XposedModule;
 final class MiSoundAppVolumeHook {
     private static final String TAG = "HyperVolumeDeck";
     private static final String MISOUND = "com.miui.misound";
+    private static final int MISOUND_VOLUME_OVERLAY_TYPE = 2020;
 
     static final int STATUS_IDLE = 0;
     static final int STATUS_EXPANDED = 5000;
@@ -262,9 +263,10 @@ final class MiSoundAppVolumeHook {
         }
     }
 
-    /** 悬浮球与展开面板都用 TYPE_APPLICATION_OVERLAY，这里用尺寸与内部控件区分。 */
+    /** MiSound 也使用小米系统窗口类型 2020，通过尺寸与内部控件区分浮球和展开面板。 */
     private static boolean isFloatingBall(View view, WindowManager.LayoutParams params) {
-        if (params.type != WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) {
+        if (params.type != WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                && params.type != MISOUND_VOLUME_OVERLAY_TYPE) {
             return false;
         }
         Context context = view.getContext();
