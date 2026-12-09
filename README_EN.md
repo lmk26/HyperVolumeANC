@@ -10,8 +10,6 @@ Upstream maintenance appears to have paused, so lmk26 created an independently m
 
 <img src="docs/screenshots/app-panel.png" alt="Module status, panel components and volume panel settings" width="250"> <img src="docs/screenshots/app-settings.png" alt="Volume panel, module and app settings" width="250">
 
-The screenshots show a development build from before the rename.
-
 ## Features
 
 - Switch between noise cancellation, transparency and Off from the system volume panel, with optional island notifications.

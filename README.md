@@ -10,8 +10,6 @@
 
 <img src="docs/screenshots/app-panel.png" alt="模块状态、面板组件和音量面板设置" width="250"> <img src="docs/screenshots/app-settings.png" alt="音量面板、模块与应用设置" width="250">
 
-截图来自改名前的开发构建。
-
 ## 功能
 
 - 在系统音量面板切换降噪、通透和关闭，可选超级岛通知。
