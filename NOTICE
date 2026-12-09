@@ -1,6 +1,11 @@
 HyperVolumeANC
 Copyright 2026 zhhhyyyyyy
 
+HyperVolumeDeck is a modified distribution maintained by lmk26.
+Changes in 1.0.0 include the application name and package, settings UI,
+volume panel layout and per-app volume integration, and headset mode
+switching and confirmation. Historical upstream notices follow.
+
 本项目的部分代码来自第三方开源项目，遵循其原始许可：
 
 1. HyperChanger (https://github.com/ColdP/HyperChanger)

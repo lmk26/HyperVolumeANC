@@ -5,6 +5,8 @@ app/build/
 .kotlin/
 local.properties
 signing.properties
+*.jks
+*.keystore
 *.apk
 *.jadx
 .tmp

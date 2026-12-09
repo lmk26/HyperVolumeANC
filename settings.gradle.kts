@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "VolumeANC"
+rootProject.name = "HyperVolumeDeck"
 include(":app")

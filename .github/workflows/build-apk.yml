@@ -2,57 +2,32 @@ name: Build APK
 
 on:
   push:
-    branches: [app-volume-entry-below-dnd]
+    branches: [master, app-volume-entry-below-dnd]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Accept licenses and install SDK platform
-        run: |
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" --list > sdk-list.txt 2>&1 || true
-          echo "::notice::available platforms: $(grep -oE 'platforms;android-3[0-9][^ ]*' sdk-list.txt | sort -u | tr '\n' ' ')"
-          # compileSdk 37: install every package id that looks like API 37.
-          for PKG in $(grep -oE 'platforms;android-37[^ ]*' sdk-list.txt | sort -u); do
-            echo "installing $PKG"
-            "$SDKM" "$PKG" || echo "::warning::install of $PKG failed"
-          done
-          echo "::notice::installed platforms: $(ls "$ANDROID_HOME/platforms" | tr '\n' ' ')"
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6.4.1
 
       - name: Build release APK
         run: |
-          set +e
-          # The aliyun mirrors in settings.gradle.kts return 502 from GitHub's runners; use the official repos in CI only.
+          # GitHub-hosted runners use the official Maven repositories.
           sed -i '/maven.aliyun.com/d' settings.gradle.kts
-          # The runner's SDK names the platform android-37.0, while AGP 8.9.2 looks for android-37: expose a copy under the old name.
-          P="$ANDROID_HOME/platforms"
-          if [ -d "$P/android-37.0" ] && [ ! -d "$P/android-37" ]; then
-            cp -r "$P/android-37.0" "$P/android-37"
-            sed -i 's/android-37\.0/android-37/g; s#<api-level>37\.0</api-level>#<api-level>37</api-level>#' "$P/android-37/package.xml"
-            [ -f "$P/android-37/source.properties" ] && echo "::notice::source.properties: $(tr '\n' ' ' < "$P/android-37/source.properties")"
-            echo "::notice::package.xml: $(grep -E 'path=|api-level|codename' "$P/android-37/package.xml" | tr -s ' \n' ' ')"
-          fi
-          chmod +x ./gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace > build.log 2>&1
-          code=$?
-          if [ $code -ne 0 ]; then
-            grep -E "compiled against|currently|compileSdk|Compile Sdk" -A1 build.log | head -30 | while IFS= read -r line; do echo "::error::${line}"; done
-          fi
-          exit $code
+          bash ./gradlew assembleRelease --no-daemon --stacktrace
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
-          name: HyperVolumeANC-apk
+          name: HyperVolumeDeck-apk
           path: app/build/outputs/apk/release/*.apk

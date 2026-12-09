@@ -13,15 +13,6 @@
     <color name="status_disconnected">#FFFF8F8F</color>
     <color name="button_secondary">#1FFFFFFF</color>
     <color name="button_primary_text">#FF101010</color>
-    <color name="nav_background">#CC1B1B1B</color>
-    <color name="nav_outline">#1FFFFFFF</color>
-    <color name="nav_item_selected">#333AA9A1</color>
-    <color name="nav_pill">#2EFFFFFF</color>
-    <color name="nav_background_floating">#E0242424</color>
-    <color name="nav_background_flat">#FA101010</color>
-    <color name="nav_background_glass">#99161616</color>
-    <color name="nav_outline_glass">#26FFFFFF</color>
-    <color name="icon_plate">#1FFFFFFF</color>
-    <color name="gradient_start">#FF10201F</color>
-    <color name="gradient_end">#FF141A2A</color>
+    <color name="drag_item_highlight">#FF262626</color>
+    <color name="slider_track">#2EFFFFFF</color>
 </resources>
